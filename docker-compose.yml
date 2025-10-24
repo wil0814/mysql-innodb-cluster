@@ -1,0 +1,111 @@
+services:
+  db1:
+    image: mysql:8.0
+    container_name: db1
+    hostname: mysql-node-1  # 固定 hostname
+    environment:
+      MYSQL_ROOT_PASSWORD: rootpass
+      MYSQL_ROOT_HOST: "%"
+    command: --server-id=1
+    volumes:
+      - db1data:/var/lib/mysql
+      - ./my.cnf:/etc/my.cnf:ro
+    networks: [dbnet]
+    ports: ["33061:3306"] # 方便本機測試
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-prootpass"]
+      interval: 5s
+      timeout: 3s
+      retries: 40
+
+  db2:
+    image: mysql:8.0
+    container_name: db2
+    hostname: mysql-node-2  # 固定 hostname
+    environment:
+      MYSQL_ROOT_PASSWORD: rootpass
+      MYSQL_ROOT_HOST: "%"
+    command: --server-id=2
+    volumes:
+      - db2data:/var/lib/mysql
+      - ./my.cnf:/etc/my.cnf:ro
+    networks: [dbnet]
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-prootpass"]
+      interval: 5s
+      timeout: 3s
+      retries: 40
+
+  db3:
+    image: mysql:8.0
+    container_name: db3
+    hostname: mysql-node-3  # 固定 hostname
+    environment:
+      MYSQL_ROOT_PASSWORD: rootpass
+      MYSQL_ROOT_HOST: "%"
+    command: --server-id=3
+    volumes:
+      - db3data:/var/lib/mysql
+      - ./my.cnf:/etc/my.cnf:ro
+    networks: [dbnet]
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-prootpass"]
+      interval: 5s
+      timeout: 3s
+      retries: 40
+
+  # 一次性：用 MySQL Shell 自動把三台組成 InnoDB Cluster（單主）
+  cluster-init:
+    image: mysql:8.0
+    container_name: cluster-init
+    networks: [dbnet]
+    volumes:
+      - ./init:/init:ro
+    depends_on:
+      db1: { condition: service_healthy }
+      db2: { condition: service_healthy }
+      db3: { condition: service_healthy }
+    # idempotent：可重跑；跑完即結束
+    entrypoint: ["mysqlsh"]
+    command: ["--no-defaults", "--js", "-f", "/init/cluster.js"]
+
+  # 一次性：對現有叢集做 Router bootstrap，產出設定檔到 volume
+  router-bootstrap:
+    image: mysql/mysql-router:8.0
+    container_name: router-bootstrap
+    user: "0:0"  # 使用 root 用戶避免權限問題
+    networks: [dbnet]
+    volumes:
+      - routerconf:/work
+    depends_on:
+      cluster-init:
+        condition: service_completed_successfully
+    command:
+      - bash
+      - -c
+      - "mysqlrouter --bootstrap root:rootpass@db1:3306 --directory /work --user=root --force"
+
+  # 常駐：真正對外服務的 MySQL Router
+  router:
+    image: mysql/mysql-router:8.0
+    container_name: router
+    user: "0:0"  # 使用 root 用戶避免權限問題
+    networks: [dbnet]
+    volumes:
+      - routerconf:/work
+    depends_on:
+      router-bootstrap:
+        condition: service_completed_successfully
+    ports:
+      - "6446:6446"  # 讀寫端點（PRIMARY）
+      - "6447:6447"  # 唯讀端點（REPLICAS）
+    command: ["bash","-lc","mysqlrouter --config /work/mysqlrouter.conf"]
+
+volumes:
+  db1data: {}
+  db2data: {}
+  db3data: {}
+  routerconf: {}
+
+networks:
+  dbnet: {}
